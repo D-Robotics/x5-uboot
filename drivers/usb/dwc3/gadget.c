@@ -498,6 +498,7 @@ static int __dwc3_gadget_ep_enable(struct dwc3_ep *dep,
 		if (ret)
 			return ret;
 
+		dep->endpoint.maxpacket = usb_endpoint_maxp(desc);
 		dep->endpoint.desc = desc;
 		dep->comp_desc = comp_desc;
 		dep->type = usb_endpoint_type(desc);
@@ -1613,6 +1614,12 @@ static int dwc3_gadget_init_hw_endpoints(struct dwc3 *dwc,
 			int		ret;
 
 			usb_ep_set_maxpacket_limit(&dep->endpoint, 512);
+			/*
+			 * The endpoint is not enabled yet, so maxburst would stay zero
+			 * and DWC3_DEPCFG_BURST_SIZE() would underflow in SuperSpeed
+			 * mode.  One packet per burst is safe for every transfer type.
+			 */
+			dep->endpoint.maxburst = 1;
 			dep->endpoint.max_streams = 15;
 			dep->endpoint.ops = &dwc3_gadget_ep_ops;
 			list_add_tail(&dep->endpoint.ep_list,
