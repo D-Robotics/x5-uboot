@@ -14,19 +14,23 @@
  * - get_timing() : Return display timing
  *
  * Panel selection (U-Boot):
- * - Preferred: single DT child under DSI with leading compatible
- *   X5_PANEL_SLOT_COMPAT ("d-robotics,x5-dsi-panel"); GPIO/timing read from
- *   that node.  Optional env x5_lcd_panel (e.g. jc050, wh-cm480) picks driver
- *   without changing FDT at runtime.  On the slot, use per-driver timing strings:
+ * - RDK (VIDEO_X5_CFG_TXT): the config.txt "dtoverlay=dsi-*" line is
+ *   authoritative; it is mapped to a panel alias (see x5_display.c) and wins
+ *   over env, so switching panels only needs a new overlay.  An overlay
+ *   without a U-Boot driver disables U-Boot DSI bring-up instead of falling
+ *   back to a build-time default or to HDMI; the boot UI stays headless.
+ * - SDK: env x5_lcd_panel (e.g. jc050, wh-cm480) picks driver without
+ *   changing FDT at runtime.  DT slot: single child under DSI with leading
+ *   compatible X5_PANEL_SLOT_COMPAT ("d-robotics,x5-dsi-panel"); GPIO/timing
+ *   are read from that node.  Use per-driver timing strings on the slot:
  *   d-robotics,jc050-timing (JC050), d-robotics,wh-cm480-timing (WH-CM480),
  *   d-robotics,st77031-timing (ST77031); legacy timing-name is a fallback if a
  *   driver-specific string is absent.
  *   WH-CM480: optional d-robotics,hb-bl-i2c on the slot (other panel drivers ignore it);
  *   if omitted but board enables /i2c@340e0000, hb_bl @0x45 is still used automatically
  *   (see panel_wh_cm480.c).
- *   When env is unset, menuconfig
- *   "Default LCD panel" applies, then optional property x5,default-panel on
- *   the slot.
+ *   SDK fallbacks when env is unset: menuconfig "Default LCD panel", then the
+ *   optional property x5,default-panel on the slot.
  * - Legacy: DT nodes whose first compatible is jc-050hd134 / wh-cm480 / st77031
  *   still match the first loop in x5_panel_core.c when slot/env/default miss.
  */
@@ -125,5 +129,13 @@ const char *x5_panel_get_name(void);
  * Returns: 0 on success, negative on error
  */
 int x5_panel_get_backlight_config(struct x5_backlight_config *config);
+
+/**
+ * x5_panel_alias_is_supported - Is alias handled by a compiled-in panel?
+ * @alias: env x5_lcd_panel / config.txt overlay alias (e.g. "wh480")
+ *
+ * Returns: true if a panel driver for this alias is built in
+ */
+bool x5_panel_alias_is_supported(const char *alias);
 
 #endif /* __X5_PANEL_H__ */
