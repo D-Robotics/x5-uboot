@@ -10,6 +10,7 @@
 #define __X5_DISPLAY_H__
 
 #include <linux/types.h>
+#include <linux/kconfig.h>
 
 /*
  * Board late_init entry: stdio routing + optional boot UI (logo vs framebuffer console).
@@ -21,6 +22,18 @@ void x5_display_boot_board_late(void);
 
 #ifdef CONFIG_VIDEO_X5_BOOT_UI
 bool x5_boot_ui_is_fbcon(void);
+#endif
+
+#if CONFIG_IS_ENABLED(VIDEO_X5_CFG_TXT)
+/*
+ * config.txt "dtoverlay=dsi-*" -> U-Boot panel driver mapping.
+ * The overlay is the single DSI panel-selection interface on RDK: the alias
+ * returned here wins over env x5_lcd_panel, and a NULL alias means U-Boot
+ * has no driver for that panel, so U-Boot must not touch DSI and the kernel
+ * initializes it from the same overlay.
+ */
+const char *x5_display_cfg_panel_alias(void);
+bool x5_display_cfg_dsi_requested(void);
 #endif
 
 #ifdef CONFIG_VIDEO_X5_HDMI

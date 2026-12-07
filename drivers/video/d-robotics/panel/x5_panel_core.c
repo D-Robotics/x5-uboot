@@ -6,7 +6,8 @@
  *
  * X5 Panel Core — runtime selection
  *
- * Order: env x5_lcd_panel → Kconfig default (menuconfig) when env unset →
+ * Order: config.txt DSI overlay (VIDEO_X5_CFG_TXT, wins over env) →
+ * env x5_lcd_panel → Kconfig default (menuconfig) when env unset →
  * DT x5,default-panel on slot → legacy DT compatible match → first compiled driver.
  * DT slot: leading compatible X5_PANEL_SLOT_COMPAT; panel drivers read GPIO /
  * timing from x5_panel_slot_ofnode().  setenv x5_lcd_panel jc050; saveenv
@@ -21,6 +22,7 @@
 #include <linux/kconfig.h>
 #include "x5_panel.h"
 #include "panel_config.h"
+#include <hb_display.h>
 #include <hb_display_log.h>
 
 static const struct x5_panel *const panel_table[] = {
@@ -104,6 +106,11 @@ static const struct x5_panel *x5_panel_by_compat(const char *compat)
 	return NULL;
 }
 
+bool x5_panel_alias_is_supported(const char *alias)
+{
+	return x5_panel_by_compat(x5_panel_alias_to_compat(alias)) != NULL;
+}
+
 static const struct x5_panel *x5_panel_detect(void)
 {
 	const struct x5_panel *p;
@@ -116,6 +123,31 @@ static const struct x5_panel *x5_panel_detect(void)
 		return active_panel;
 
 	slot = x5_panel_slot_ofnode();
+
+#if CONFIG_IS_ENABLED(VIDEO_X5_CFG_TXT)
+	/*
+	 * 0) config.txt DSI overlay (RDK): the overlay names the panel, so it
+	 * wins over env and build-time defaults.  An overlay without a U-Boot
+	 * driver fails here instead of guessing a panel; x5_detect_output()
+	 * already refuses DSI in that case, this is a second line of defence.
+	 */
+	def = x5_display_cfg_panel_alias();
+	if (def && def[0]) {
+		p = x5_panel_by_compat(x5_panel_alias_to_compat(def));
+		if (p) {
+			active_panel = p;
+			PANEL_LOG_INFO("Panel from config.txt DSI overlay %s -> %s\n",
+				       def, active_panel->name);
+			return active_panel;
+		}
+		PANEL_LOG_WARN("config.txt DSI overlay panel \"%s\" not built-in\n", def);
+		return NULL;
+	}
+	if (x5_display_cfg_dsi_requested()) {
+		PANEL_LOG_WARN("config.txt requested DSI but no U-Boot panel driver\n");
+		return NULL;
+	}
+#endif
 
 	/* 1) env x5_lcd_panel (saveenv + reset; no FDT change) */
 	env = env_get("x5_lcd_panel");

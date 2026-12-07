@@ -154,11 +154,23 @@ config VIDEO_X5_CFG_TXT
 	  the well-known x5_* keys into the U-Boot environment:
 
 	    x5_boot_ui=console|logo   boot UI selection
-	    x5_lcd_panel=<alias>      LCD panel alias for x5_panel_detect()
+	    x5_lcd_panel=<alias>      U-Boot panel driver alias (debug only)
+
+	  DSI panels are selected by "dtoverlay=dsi-*": U-Boot maps known
+	  overlay names to its own panel driver (4.3inch -> wh-cm480) and
+	  leaves any other panel to the kernel, which initializes it from the
+	  same overlay. An unmapped overlay keeps the boot UI headless (serial
+	  only): it does not fall back to HDMI even if a monitor is connected,
+	  because the overlay is the user's explicit display choice. Kernel
+	  panel adaptation therefore stays independent of U-Boot: a new screen
+	  only needs a new overlay (no U-Boot logo on it), and showing the
+	  U-Boot logo on it is an optional entry in x5_cfgtxt_dsi_overlays
+	  plus a driver under panel/.
 
 	  Keys are table-driven (see x5_cfgtxt_keys in x5_display.c); unknown
 	  lines are ignored. An env variable already set (setenv + saveenv)
-	  wins over config.txt, so runtime debugging keeps priority.
+	  wins over the config.txt x5_* keys, so runtime debugging keeps
+	  priority; the overlay mapping itself is not overridable by env.
 
 	  Also pre-loads user logo.bmp from the same filesystem/prefix when
 	  no dedicated "logo" GPT partition exists.

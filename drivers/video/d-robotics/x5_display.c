@@ -46,7 +46,9 @@
 #include "backlight/x5_backlight.h"
 #include "common/x5_display_debug.h"
 #include <hb_display_log.h>
+#include <hb_display.h>
 #include "bridge/x5_syscon.h"
+#include "panel/x5_panel.h"
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -179,6 +181,8 @@ static bool x5_cfgtxt_dsi_requested_get(void);
  *   1. User DSI intent from config.txt (dtoverlay=dsi-*): follow the same
  *      output the kernel will use, so the boot logo lands on the same screen
  *      as the desktop (VIDEO_X5_CFG_TXT only; no DSI line -> skipped).
+ *      An overlay without a U-Boot panel driver keeps the boot UI headless;
+ *      it does not fall back to HDMI, even with a monitor connected.
  *   2. /chosen x5,display-output = "hdmi" | "dsi" forces a specific path.
  *      If chosen is "hdmi" but HDMI detect fails, DSI is tried when built in
  *      and x5_hdmi_fb_lcd is not "off".
@@ -186,19 +190,77 @@ static bool x5_cfgtxt_dsi_requested_get(void);
  *
  * HDMI stays the default whenever the user did not configure DSI.
  */
+/*
+ * A headless boot is a normal outcome (DSI overlay without a U-Boot panel
+ * driver, or no display attached).  The video device can be probed several
+ * times, so log the reason once and keep the retries and the later
+ * "no video device" path quiet.
+ */
+static bool x5_display_headless_logged;
+
+static void x5_dsi_headless_note(void)
+{
+	DISP_LOG_INFO("DSI overlay has no U-Boot driver; kernel will init the panel\n");
+}
+
+static bool x5_dsi_panel_selected(void)
+{
+	const char *alias;
+
+#if CONFIG_IS_ENABLED(VIDEO_X5_CFG_TXT)
+	/* RDK: the config.txt overlay is authoritative, env must not override it. */
+	if (x5_display_cfg_dsi_requested()) {
+		alias = x5_display_cfg_panel_alias();
+		if (!alias) {
+			if (!x5_display_headless_logged) {
+				x5_dsi_headless_note();
+				x5_display_headless_logged = true;
+			}
+			return false;
+		}
+		return x5_panel_alias_is_supported(alias);
+	}
+#endif
+
+	/* No config.txt overlay: env x5_lcd_panel is the SDK/debug override. */
+	alias = env_get("x5_lcd_panel");
+	if (!alias || !alias[0])
+		return false;
+	if (!x5_panel_alias_is_supported(alias)) {
+		DISP_LOG_WARN("x5_lcd_panel=\"%s\" has no U-Boot panel driver; skip DSI\n",
+			      alias);
+		return false;
+	}
+	return true;
+}
+
 static const struct x5_display_output_ops *x5_detect_output(void)
 {
 	const char *choice;
+	bool dsi_ok;
 	ofnode chosen = ofnode_path("/chosen");
 
+	dsi_ok = x5_dsi_output_ops.detect &&
+		 x5_dsi_output_ops.detect() == 0 &&
+		 x5_dsi_panel_selected();
+
 #if CONFIG_IS_ENABLED(VIDEO_X5_CFG_TXT)
-	/* User explicitly enabled DSI via config.txt: honour that intent. */
+	/*
+	 * User explicitly enabled DSI via config.txt: honour that intent.
+	 * DSI is the user's choice, so do not hijack the boot UI to HDMI just
+	 * because a monitor happens to be plugged in.  Without a U-Boot panel
+	 * driver the boot UI stays headless (serial only) and the kernel drives
+	 * the panel from the same overlay.
+	 */
 	if (x5_cfgtxt_dsi_requested_get()) {
-		if (x5_dsi_output_ops.detect &&
-		    x5_dsi_output_ops.detect() == 0)
+		if (dsi_ok)
 			return &x5_dsi_output_ops;
-		DISP_LOG_WARN("config.txt requested DSI but detect failed; "
-			      "falling back to default output selection\n");
+		/* The unmapped-overlay case was logged once in x5_dsi_panel_selected(). */
+		if (!x5_display_headless_logged) {
+			DISP_LOG_WARN("config.txt requested DSI but no usable DSI output\n");
+			x5_display_headless_logged = true;
+		}
+		return NULL;
 	}
 #endif
 
@@ -215,8 +277,7 @@ static const struct x5_display_output_ops *x5_detect_output(void)
 #if CONFIG_IS_ENABLED(VIDEO_X5_PANEL_DSI)
 			if (x5_chosen_hdmi_dsi_fallback_enabled()) {
 				DISP_LOG_WARN("chosen hdmi: HDMI detect failed, falling back to DSI\n");
-				if (x5_dsi_output_ops.detect &&
-				    x5_dsi_output_ops.detect() == 0)
+				if (dsi_ok)
 					return &x5_dsi_output_ops;
 			} else {
 				DISP_LOG_WARN("chosen hdmi: HDMI detect failed; DSI fallback disabled (x5_hdmi_fb_lcd=off)\n");
@@ -227,10 +288,9 @@ static const struct x5_display_output_ops *x5_detect_output(void)
 		}
 #endif
 		if (!strcmp(choice, "dsi")) {
-			if (x5_dsi_output_ops.detect &&
-			    x5_dsi_output_ops.detect() == 0)
+			if (dsi_ok)
 				return &x5_dsi_output_ops;
-			DISP_LOG_WARN("chosen dsi but detect failed\n");
+			DISP_LOG_WARN("chosen dsi but no usable DSI panel\n");
 			return NULL;
 		}
 		DISP_LOG_WARN("unknown display-output '%s'\n", choice);
@@ -238,7 +298,7 @@ static const struct x5_display_output_ops *x5_detect_output(void)
 	}
 
 	/* No explicit choice — auto-detect: DSI first, then HDMI */
-	if (x5_dsi_output_ops.detect && x5_dsi_output_ops.detect() == 0)
+	if (dsi_ok)
 		return &x5_dsi_output_ops;
 
 #ifdef CONFIG_VIDEO_X5_HDMI
@@ -246,7 +306,10 @@ static const struct x5_display_output_ops *x5_detect_output(void)
 		return &x5_hdmi_output_ops;
 #endif
 
-	DISP_LOG_WARN("No display output detected\n");
+	if (!x5_display_headless_logged) {
+		DISP_LOG_WARN("No display output detected\n");
+		x5_display_headless_logged = true;
+	}
 	return NULL;
 }
 
@@ -283,7 +346,9 @@ int x5_display_hw_init(void)
 
 	ret = x5_display_first_video_dev(&dev);
 	if (ret || !dev) {
-		DISP_LOG_ERROR("Resources not ready, no video device (%d)\n", ret);
+		/* Headless boots already logged their reason once. */
+		if (!x5_display_headless_logged)
+			DISP_LOG_ERROR("Resources not ready, no video device (%d)\n", ret);
 		return ret ? ret : -ENODEV;
 	}
 	priv = x5_display_get_priv(dev);
@@ -555,16 +620,65 @@ static bool x5_logo_partition_present(void);
 #define X5_CFG_MAX_SIZE	512
 
 /*
- * User DSI intent, recorded (NOT as an env variable) while scanning
- * config.txt: any active "dtoverlay=dsi-*" line means the user enabled the
- * DSI panel. The output selection in x5_detect_output() honours this
- * intent, so the U-Boot logo lands on the same screen the kernel will use.
+ * DSI intent + panel selection, recorded (NOT as a user-facing env variable)
+ * while scanning config.txt.  The kernel overlay is the single panel-selection
+ * interface on RDK, so the "dtoverlay=dsi-*" line both enables DSI and names
+ * the U-Boot panel driver to use.
  */
 static bool x5_cfgtxt_dsi_requested;
+static const char *x5_cfgtxt_dsi_panel;
+
+/*
+ * config.txt dtoverlay=dsi-* -> U-Boot panel alias.  Only panels with a
+ * U-Boot driver belong here.  An overlay without an entry means "no U-Boot
+ * bring-up": the kernel initializes that panel from the same overlay.
+ * Overlay wins over env x5_lcd_panel, which stays an SDK/debug override, so a
+ * stale x5_lcd_panel line from an older config.txt cannot mis-drive a panel.
+ *
+ * U-Boot and kernel panel support are intentionally separate: adding a kernel
+ * panel only needs a new overlay (this table stays untouched, no U-Boot logo
+ * on that screen).  To also get the U-Boot logo, add a panel driver under
+ * panel/ and one entry here; nothing else changes.
+ */
+static const struct {
+	const char *overlay;	/* dtoverlay= value, optional ".dtbo"/params */
+	const char *alias;	/* token accepted by x5_panel_alias_to_compat() */
+} x5_cfgtxt_dsi_overlays[] = {
+	{ "dsi-waveshare-panel-overlay-4_3_inch", "wh480" },	/* WH-CM480 */
+};
+
+bool x5_display_cfg_dsi_requested(void)
+{
+	return x5_cfgtxt_dsi_requested;
+}
+
+const char *x5_display_cfg_panel_alias(void)
+{
+	return x5_cfgtxt_dsi_panel;
+}
 
 static bool x5_cfgtxt_dsi_requested_get(void)
 {
 	return x5_cfgtxt_dsi_requested;
+}
+
+static const char *x5_cfgtxt_overlay_panel(const char *name)
+{
+	size_t i;
+
+	if (!name || !name[0])
+		return NULL;
+
+	for (i = 0; i < ARRAY_SIZE(x5_cfgtxt_dsi_overlays); i++) {
+		const char *overlay = x5_cfgtxt_dsi_overlays[i].overlay;
+		size_t len = strlen(overlay);
+
+		if (!strncmp(name, overlay, len) &&
+		    (!name[len] || !strcmp(name + len, ".dtbo") ||
+		     name[len] == ','))
+			return x5_cfgtxt_dsi_overlays[i].alias;
+	}
+	return NULL;
 }
 
 struct x5_cfgtxt_key {
@@ -648,14 +762,28 @@ static bool x5_cfgtxt_parse_and_set(const char *buf, size_t len, const char *src
 		}
 
 		/*
-		 * User DSI intent (not an env key): any active
+		 * DSI panel selection (not an env key): an active
 		 * "dtoverlay=dsi-*" line. Commented-out lines
 		 * (#dtoverlay=...) never reach here because strncmp
 		 * compares from line start after whitespace trim.
+		 * The overlay name is mapped to a U-Boot panel alias; an
+		 * unmapped name records "no U-Boot driver" (alias stays NULL)
+		 * so the caller leaves DSI to the kernel.
 		 */
-		if (!strncmp(p, "dtoverlay=dsi-", 14)) {
+		if (!strncmp(p, "dtoverlay=", 10) &&
+		    !strncmp(p + 10, "dsi-", 4)) {
+			const char *name = p + 10;
+			const char *alias = x5_cfgtxt_overlay_panel(name);
+
 			x5_cfgtxt_dsi_requested = true;
-			DISP_LOG_INFO("config.txt: DSI overlay requested by user\n");
+			x5_cfgtxt_dsi_panel = alias;
+			if (alias)
+				DISP_LOG_INFO("config.txt: %s -> U-Boot panel %s\n",
+					      name, alias);
+			else
+				DISP_LOG_INFO("config.txt: %s has no U-Boot panel driver; "
+					      "kernel will initialize it\n",
+					      name);
 		}
 	}
 
@@ -1978,7 +2106,7 @@ static int x5_display_probe(struct udevice *dev)
 	/* Detect active output from DT */
 	priv->output = x5_detect_output();
 	if (!priv->output) {
-		DISP_LOG_ERROR("No display output available\n");
+		/* Headless is a normal outcome here; x5_detect_output() logged it once. */
 		return -ENODEV;
 	}
 	DISP_LOG_INFO("Output detected: %s\n", priv->output->name);
